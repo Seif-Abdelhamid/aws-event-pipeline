@@ -1,0 +1,41 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+      - name: Install
+        run: pip install pytest ruff bandit
+      - name: Lint
+        run: |
+          ruff check lambda tests scripts
+          ruff format --check lambda tests scripts
+      - name: Security scan (bandit)
+        run: bandit -r lambda scripts
+      - name: Unit tests
+        run: pytest -q
+      - name: Terraform fmt + validate
+        run: |
+          terraform fmt -check -recursive
+          terraform init -backend=false -input=false
+          terraform validate
+      - name: Published reports contain no account identifiers
+        run: |
+          for f in reports/prowler-aws-final.html reports/prowler-aws-before.html reports/prowler-aws-final.csv; do
+            python3 scripts/redact_report.py "$f" /tmp/check.out
+          done

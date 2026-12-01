@@ -1,0 +1,9 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+.build/
+.venv/
+__pycache__/
+reports/raw/
+reports/raw*/
