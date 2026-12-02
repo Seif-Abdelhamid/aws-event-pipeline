@@ -5,7 +5,7 @@ hop, deployed for real, tested with real uploads, and scanned with open-source
 [Prowler](https://github.com/prowler-cloud/prowler).
 
 ```
-S3 (uploads/) ──ObjectCreated──► SQS ──event source mapping──► Lambda (Python 3.12) ──► DynamoDB
+EC2 (private subnet, SSM only) ─PutObject─► S3 (uploads/) ──ObjectCreated──► SQS ──event source mapping──► Lambda (Python 3.12) ──► DynamoDB
                                   │ 3 failures                       │
                                   ▼                                  └── CloudWatch Logs (KMS, 365 days), X-Ray
                                  DLQ (14 days)
@@ -61,7 +61,39 @@ and the Lambda logged `"rejected": "dot segment in key"` without indexing it.
 | Dead-letter queue                                    | 0 messages                                                 |
 | `terraform plan -detailed-exitcode` after each apply | 0 (code matches AWS)                                       |
 
-The lab was destroyed afterwards (28 resources); the KMS key is in its 7-day deletion window.
+The lab was destroyed afterwards (47 resources including the EC2 producer); KMS keys are in their 7-day deletion window.
+
+## EC2 producer (private, SSH-free)
+
+`ec2.tf` adds an Amazon Linux 2023 `t3.micro` that uploads a boot report into `uploads/ec2/`,
+exercising the whole pipeline from compute to index:
+
+| Control | How |
+|---|---|
+| No internet at all | Private subnet whose route table has no `0.0.0.0/0` route; no NAT gateway, no public IP |
+| No SSH, no key pair | Managed only through AWS Systems Manager via `ssm`, `ssmmessages` and `ec2messages` interface endpoints |
+| S3 reachable only for this bucket | S3 gateway endpoint whose policy allows only `s3:PutObject` on this bucket's `uploads/*` |
+| IMDSv2 only, hop limit 1 | `http_tokens = "required"`: credentials can't be stolen through an SSRF that only does simple GETs |
+| Least-privilege role | `AmazonSSMManagedInstanceCore` + `s3:PutObject` on `uploads/*` + `kms:GenerateDataKey` on the pipeline key |
+| Encrypted root volume | gp3, encrypted with the pipeline's KMS key |
+| Locked default security group | `aws_default_security_group` with no rules |
+
+**Live checks (2026-12-01), run on the instance through Systems Manager, with no SSH:**
+
+| Check | Result |
+|---|---|
+| IMDSv1 request (`curl http://169.254.169.254/latest/meta-data/instance-id`) | `401` (refused) |
+| Outbound internet (`curl https://example.com`) | blocked |
+| Boot report upload | Indexed in DynamoDB as `uploads/ec2/boot-report-<instance>.csv`, `text/csv` |
+| Systems Manager | `Online` |
+
+**A bug found during the live test:** the first instance uploaded its report before the bucket
+notification existed (Terraform created them in parallel), so no event was generated. The instance
+now `depends_on` the notification and the Lambda trigger.
+
+Prowler on EC2/VPC/SSM (report: [`reports/prowler-aws-with-ec2.html`](reports/prowler-aws-with-ec2.html)):
+**54 pass, 3 fail**. The fails are no VPC flow logs (add a flow log to the log bucket), and a single
+subnet in a single AZ (a deliberate one-instance lab; production would spread private subnets across AZs).
 
 ## Prowler scan
 
